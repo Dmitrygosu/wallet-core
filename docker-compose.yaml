@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - HTTP_PORT=8080
+      - DB_URL=postgres://wallet_user:wallet_password@postgres:5432/wallet_db?sslmode=disable
+      - APP_NAME=wallet-core
+      - LOGGER_LEVEL=debug
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - wallet-net
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: wallet_user
+      POSTGRES_PASSWORD: wallet_password
+      POSTGRES_DB: wallet_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    networks:
+      - wallet-net
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U wallet_user -d wallet_db" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+networks:
+  wallet-net:
+
+
+volumes:
+  postgres_data:
