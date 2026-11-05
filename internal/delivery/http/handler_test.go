@@ -32,7 +32,7 @@ const (
 type fakeService struct {
 	err          error
 	wallet       *wallet.Wallet
-	txID         uuid.UUID
+	result       walletservice.Result
 	lastCreate   walletservice.CreateWalletDTO
 	lastDeposit  walletservice.DepositDTO
 	lastTransfer walletservice.TransferDTO
@@ -55,16 +55,16 @@ func (f *fakeService) GetWallet(_ context.Context, ownerID, _ uuid.UUID) (*walle
 	return f.wallet, f.err
 }
 
-func (f *fakeService) Deposit(_ context.Context, cmd walletservice.DepositDTO) (uuid.UUID, error) {
+func (f *fakeService) Deposit(_ context.Context, cmd walletservice.DepositDTO) (walletservice.Result, error) {
 	f.calls++
 	f.lastDeposit = cmd
-	return f.txID, f.err
+	return f.result, f.err
 }
 
-func (f *fakeService) Transfer(_ context.Context, cmd walletservice.TransferDTO) (uuid.UUID, error) {
+func (f *fakeService) Transfer(_ context.Context, cmd walletservice.TransferDTO) (walletservice.Result, error) {
 	f.calls++
 	f.lastTransfer = cmd
-	return f.txID, f.err
+	return f.result, f.err
 }
 
 func newRouter(svc delivery.WalletService) *gin.Engine {
@@ -82,11 +82,14 @@ func tokenFor(t *testing.T, owner uuid.UUID) string {
 	return token
 }
 
-func call(r http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+func call(r http.Handler, method, path, token, body string, headers ...string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
 	}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -147,7 +150,7 @@ func TestCreateWallet_OwnerComesFromToken(t *testing.T) {
 }
 
 func TestTransfer_CallerIsTheInitiator(t *testing.T) {
-	svc := &fakeService{txID: uuid.New()}
+	svc := &fakeService{result: walletservice.Result{TransactionID: uuid.New()}}
 	caller, from, to := uuid.New(), uuid.New(), uuid.New()
 
 	rec := call(newRouter(svc), http.MethodPost, "/api/v1/transfers", tokenFor(t, caller),
@@ -157,11 +160,40 @@ func TestTransfer_CallerIsTheInitiator(t *testing.T) {
 	assert.Equal(t, caller, svc.lastTransfer.InitiatorID)
 	assert.Equal(t, from, svc.lastTransfer.FromWalletID)
 	assert.True(t, svc.lastTransfer.Amount.Equal(decimal.RequireFromString("12.30")))
-	assert.JSONEq(t, `{"transaction_id":"`+svc.txID.String()+`"}`, rec.Body.String())
+	assert.Empty(t, svc.lastTransfer.IdempotencyKey)
+	assert.Empty(t, rec.Header().Get("Idempotent-Replayed"))
+	assert.JSONEq(t, `{"transaction_id":"`+svc.result.TransactionID.String()+`"}`, rec.Body.String())
+}
+
+func TestIdempotencyKeyHeader(t *testing.T) {
+	token := tokenFor(t, uuid.New())
+	body := `{"from_wallet_id":"` + uuid.NewString() + `","to_wallet_id":"` + uuid.NewString() + `","amount":"1","currency":"USD"}`
+
+	t.Run("is passed to the service and replays are flagged", func(t *testing.T) {
+		svc := &fakeService{result: walletservice.Result{TransactionID: uuid.New(), Replayed: true}}
+
+		rec := call(newRouter(svc), http.MethodPost, "/api/v1/transfers", token, body, "Idempotency-Key", "order-42")
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, "order-42", svc.lastTransfer.IdempotencyKey)
+		assert.Equal(t, "true", rec.Header().Get("Idempotent-Replayed"))
+	})
+
+	t.Run("malformed keys are rejected", func(t *testing.T) {
+		for name, key := range map[string]string{"too long": strings.Repeat("k", 256), "with spaces": "my key"} {
+			svc := &fakeService{}
+			rec := call(newRouter(svc), http.MethodPost, "/api/v1/wallets/deposit", token,
+				`{"wallet_id":"`+uuid.NewString()+`","amount":"1","currency":"USD"}`, "Idempotency-Key", key)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code, name)
+			assert.Equal(t, "invalid_idempotency_key", decodeError(t, rec).Error.Code, name)
+			assert.Zero(t, svc.calls, name)
+		}
+	})
 }
 
 func TestDeposit_CallerIsTheInitiator(t *testing.T) {
-	svc := &fakeService{txID: uuid.New()}
+	svc := &fakeService{result: walletservice.Result{TransactionID: uuid.New()}}
 	caller, walletID := uuid.New(), uuid.New()
 
 	rec := call(newRouter(svc), http.MethodPost, "/api/v1/wallets/deposit", tokenFor(t, caller),
@@ -207,6 +239,7 @@ func TestDomainErrorsAreMappedToStatusCodes(t *testing.T) {
 		{walletservice.ErrWalletNotFound, http.StatusNotFound, "wallet_not_found"},
 		{wallet.ErrInsufficientFunds, http.StatusUnprocessableEntity, "insufficient_funds"},
 		{money.ErrCurrencyMismatch, http.StatusUnprocessableEntity, "currency_mismatch"},
+		{walletservice.ErrIdempotencyKeyReused, http.StatusUnprocessableEntity, "idempotency_key_reused"},
 	}
 	token := tokenFor(t, uuid.New())
 	body := `{"from_wallet_id":"` + uuid.NewString() + `","to_wallet_id":"` + uuid.NewString() + `","amount":"1","currency":"USD"}`

@@ -19,9 +19,15 @@ import (
 type WalletService interface {
 	CreateWallet(ctx context.Context, cmd walletservice.CreateWalletDTO) (*wallet.Wallet, error)
 	GetWallet(ctx context.Context, ownerID, walletID uuid.UUID) (*wallet.Wallet, error)
-	Deposit(ctx context.Context, cmd walletservice.DepositDTO) (uuid.UUID, error)
-	Transfer(ctx context.Context, cmd walletservice.TransferDTO) (uuid.UUID, error)
+	Deposit(ctx context.Context, cmd walletservice.DepositDTO) (walletservice.Result, error)
+	Transfer(ctx context.Context, cmd walletservice.TransferDTO) (walletservice.Result, error)
 }
+
+const (
+	idempotencyKeyHeader    = "Idempotency-Key"
+	idempotentReplayHeader  = "Idempotent-Replayed"
+	maxIdempotencyKeyLength = 255
+)
 
 type Handler struct {
 	service WalletService
@@ -119,19 +125,24 @@ func (h *Handler) deposit(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	key, ok := idempotencyKey(c)
+	if !ok {
+		return
+	}
 
-	txID, err := h.service.Deposit(c.Request.Context(), walletservice.DepositDTO{
-		InitiatorID: callerID(c),
-		ToWalletID:  req.WalletID,
-		Amount:      req.Amount,
-		Currency:    money.Currency(req.Currency),
+	res, err := h.service.Deposit(c.Request.Context(), walletservice.DepositDTO{
+		InitiatorID:    callerID(c),
+		ToWalletID:     req.WalletID,
+		Amount:         req.Amount,
+		Currency:       money.Currency(req.Currency),
+		IdempotencyKey: key,
 	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, transactionResponse{TransactionID: txID})
+	writeResult(c, res)
 }
 
 type transferRequest struct {
@@ -146,20 +157,58 @@ func (h *Handler) transfer(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	key, ok := idempotencyKey(c)
+	if !ok {
+		return
+	}
 
-	txID, err := h.service.Transfer(c.Request.Context(), walletservice.TransferDTO{
-		InitiatorID:  callerID(c),
-		FromWalletID: req.FromWalletID,
-		ToWalletID:   req.ToWalletID,
-		Amount:       req.Amount,
-		Currency:     money.Currency(req.Currency),
+	res, err := h.service.Transfer(c.Request.Context(), walletservice.TransferDTO{
+		InitiatorID:    callerID(c),
+		FromWalletID:   req.FromWalletID,
+		ToWalletID:     req.ToWalletID,
+		Amount:         req.Amount,
+		Currency:       money.Currency(req.Currency),
+		IdempotencyKey: key,
 	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, transactionResponse{TransactionID: txID})
+	writeResult(c, res)
+}
+
+// writeResult answers a money movement; replays get the original transaction
+// id and the Idempotent-Replayed header.
+func writeResult(c *gin.Context, res walletservice.Result) {
+	if res.Replayed {
+		c.Header(idempotentReplayHeader, "true")
+	}
+	c.JSON(http.StatusOK, transactionResponse{TransactionID: res.TransactionID})
+}
+
+// idempotencyKey reads the optional Idempotency-Key header. It reports false
+// (after answering 400) when the header is present but malformed.
+func idempotencyKey(c *gin.Context) (string, bool) {
+	key := c.GetHeader(idempotencyKeyHeader)
+	if key == "" {
+		return "", true
+	}
+	if len(key) > maxIdempotencyKeyLength || !isVisibleASCII(key) {
+		abortWithError(c, http.StatusBadRequest, "invalid_idempotency_key",
+			"Idempotency-Key must be 1-255 visible ASCII characters")
+		return "", false
+	}
+	return key, true
+}
+
+func isVisibleASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '!' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func bindJSON(c *gin.Context, dst any) bool {
@@ -197,6 +246,8 @@ func writeError(c *gin.Context, err error) {
 		abortWithError(c, http.StatusUnprocessableEntity, "insufficient_funds", err.Error())
 	case errors.Is(err, money.ErrCurrencyMismatch):
 		abortWithError(c, http.StatusUnprocessableEntity, "currency_mismatch", err.Error())
+	case errors.Is(err, walletservice.ErrIdempotencyKeyReused):
+		abortWithError(c, http.StatusUnprocessableEntity, "idempotency_key_reused", err.Error())
 	default:
 		_ = c.Error(err)
 		abortWithError(c, http.StatusInternalServerError, "internal_error", "internal error")
