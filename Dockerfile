@@ -1,35 +1,22 @@
-# Build Stage
-FROM golang:1.22-alpine AS builder
+FROM golang:1.24-alpine AS builder
 
-WORKDIR /app
+WORKDIR /src
 
-# Install build dependencies
-RUN apk add --no-cache make git
-
-# Copy dependency definitions
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy source code
 COPY . .
+# -trimpath keeps local file system paths out of the binary.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/wallet-core ./cmd/wallet-core
 
-# Build binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o /bin/wallet-core ./cmd/wallet-core
+FROM alpine:3.20
 
-# Final Stage
-FROM alpine:3.19
+RUN apk add --no-cache ca-certificates tzdata \
+    && adduser -D -H -u 10001 wallet
 
-WORKDIR /app
+COPY --from=builder /out/wallet-core /usr/local/bin/wallet-core
 
-# Install runtime dependencies (e.g. migrations tools, ca-certificates)
-RUN apk add --no-cache ca-certificates tzdata
-
-# Copy binary from builder
-COPY --from=builder /bin/wallet-core /app/wallet-core
-COPY --from=builder /app/migrations ./migrations
-
-# Expose port
+USER wallet
 EXPOSE 8080
 
-# Run
-CMD ["/app/wallet-core"]
+ENTRYPOINT ["/usr/local/bin/wallet-core"]

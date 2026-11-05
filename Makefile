@@ -1,34 +1,34 @@
 APP_NAME := wallet-core
 BUILD_DIR := bin
-MAIN_FILE := cmd/wallet-core/main.go
+TEST_DATABASE_URL ?= postgres://wallet_user:wallet_password@localhost:5433/wallet_test?sslmode=disable
 
-.PHONY: all build run test clean docker-up docker-down
+.PHONY: all build run test test-integration lint docker-up docker-down token
 
 all: build
 
 build:
-	@echo "Building $(APP_NAME)..."
-	go build -o $(BUILD_DIR)/$(APP_NAME) $(MAIN_FILE)
+	go build -trimpath -o $(BUILD_DIR)/$(APP_NAME) ./cmd/wallet-core
 
 run:
-	@echo "Running $(APP_NAME)..."
-	go run $(MAIN_FILE)
+	go run ./cmd/wallet-core
 
+# Unit tests; integration tests skip themselves without TEST_DATABASE_URL.
 test:
-	@echo "Running tests..."
-	go test -v ./...
+	go test -race ./...
 
-docker-up:
-	@echo "Starting services..."
-	docker-compose up -d
-
-docker-down:
-	@echo "Stopping services..."
-	docker-compose down
+# Unit and integration tests against a throwaway Postgres (docker compose profile "test").
+test-integration:
+	docker compose --profile test up -d --wait postgres-test
+	TEST_DATABASE_URL="$(TEST_DATABASE_URL)" go test -race -count=1 ./...
 
 lint:
-	@echo "Running linter..."
 	golangci-lint run
+
+docker-up:
+	docker compose up -d --build
+
+docker-down:
+	docker compose down
 
 # Prints a bearer token for local requests, e.g. `make token OWNER=<uuid>`.
 token:

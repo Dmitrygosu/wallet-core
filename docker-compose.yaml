@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   app:
     build: .
@@ -24,7 +22,7 @@ services:
       - wallet-net
 
   postgres:
-    image: postgres:15-alpine
+    image: postgres:16-alpine
     environment:
       POSTGRES_USER: wallet_user
       POSTGRES_PASSWORD: wallet_password
@@ -41,9 +39,26 @@ services:
       timeout: 5s
       retries: 5
 
+  # Throwaway database for `make test-integration`; data lives in memory only.
+  postgres-test:
+    image: postgres:16-alpine
+    profiles: [ "test" ]
+    environment:
+      POSTGRES_USER: wallet_user
+      POSTGRES_PASSWORD: wallet_password
+      POSTGRES_DB: wallet_test
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U wallet_user -d wallet_test" ]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
 networks:
   wallet-net:
-
 
 volumes:
   postgres_data:
