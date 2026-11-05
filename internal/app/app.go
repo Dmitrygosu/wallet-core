@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Dmitrygosu/wallet-core/internal/app/walletservice"
+	"github.com/Dmitrygosu/wallet-core/internal/auth"
 	"github.com/Dmitrygosu/wallet-core/internal/bootstrap"
 	"github.com/Dmitrygosu/wallet-core/internal/config"
 	delivery "github.com/Dmitrygosu/wallet-core/internal/delivery/http"
@@ -46,13 +47,14 @@ func (a *App) Run(ctx context.Context) error {
 
 	service := walletservice.New(pool)
 	handler := delivery.NewHandler(service)
+	verifier := auth.NewVerifier([]byte(a.cfg.Auth.JWTSecret), a.cfg.Auth.Audience)
 
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.Recovery())
 	router.Use(delivery.LoggerMiddleware(a.logger))
-	
-	handler.RegisterRoutes(router)
+
+	handler.RegisterRoutes(router, delivery.AuthMiddleware(verifier))
 
 	a.httpServer = &http.Server{
 		Addr:    ":" + a.cfg.HTTP.Port,

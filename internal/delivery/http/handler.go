@@ -1,8 +1,10 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -13,130 +15,190 @@ import (
 	"github.com/Dmitrygosu/wallet-core/internal/model/wallet"
 )
 
-type Handler struct {
-	service *walletservice.Service
+// WalletService is the application layer behind the HTTP API.
+type WalletService interface {
+	CreateWallet(ctx context.Context, cmd walletservice.CreateWalletDTO) (*wallet.Wallet, error)
+	GetWallet(ctx context.Context, ownerID, walletID uuid.UUID) (*wallet.Wallet, error)
+	Deposit(ctx context.Context, cmd walletservice.DepositDTO) (uuid.UUID, error)
+	Transfer(ctx context.Context, cmd walletservice.TransferDTO) (uuid.UUID, error)
 }
 
-func NewHandler(s *walletservice.Service) *Handler {
+type Handler struct {
+	service WalletService
+}
+
+func NewHandler(s WalletService) *Handler {
 	return &Handler{service: s}
 }
 
-func (h *Handler) RegisterRoutes(r *gin.Engine) {
-	v1 := r.Group("/api/v1")
-	{
-		v1.POST("/wallets", h.createWallet)
-		v1.POST("/wallets/deposit", h.deposit)
-		v1.POST("/transfers", h.transfer)
+// RegisterRoutes mounts the API; every route requires authentication.
+func (h *Handler) RegisterRoutes(r gin.IRouter, auth gin.HandlerFunc) {
+	v1 := r.Group("/api/v1", auth)
+	v1.POST("/wallets", h.createWallet)
+	v1.GET("/wallets/:id", h.getWallet)
+	v1.POST("/wallets/deposit", h.deposit)
+	v1.POST("/transfers", h.transfer)
+}
+
+type walletResponse struct {
+	ID        uuid.UUID `json:"id"`
+	OwnerID   uuid.UUID `json:"owner_id"`
+	Balance   string    `json:"balance"`
+	Currency  string    `json:"currency"`
+	Version   int64     `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func toWalletResponse(w *wallet.Wallet) walletResponse {
+	return walletResponse{
+		ID:      w.ID,
+		OwnerID: w.OwnerID,
+		// Money is serialised as a string so that clients never round it through a float.
+		Balance:   w.Balance.Amount.StringFixed(money.MinorUnits),
+		Currency:  string(w.Balance.Currency),
+		Version:   w.Version,
+		CreatedAt: w.CreatedAt,
+		UpdatedAt: w.UpdatedAt,
 	}
 }
 
+type transactionResponse struct {
+	TransactionID uuid.UUID `json:"transaction_id"`
+}
+
 type createWalletRequest struct {
-	OwnerID  string `json:"owner_id" binding:"required,uuid"`
-	Currency string `json:"currency" binding:"required,oneof=USD EUR RUB"`
+	Currency string `json:"currency" binding:"required"`
 }
 
 func (h *Handler) createWallet(c *gin.Context) {
 	var req createWalletRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
-	ownerID, _ := uuid.Parse(req.OwnerID)
-	cmd := walletservice.CreateWalletDTO{
-		OwnerID:  ownerID,
+	w, err := h.service.CreateWallet(c.Request.Context(), walletservice.CreateWalletDTO{
+		OwnerID:  callerID(c),
 		Currency: money.Currency(req.Currency),
-	}
-
-	w, err := h.service.CreateWallet(c.Request.Context(), cmd)
+	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusCreated, w)
+	c.Header("Location", "/api/v1/wallets/"+w.ID.String())
+	c.JSON(http.StatusCreated, toWalletResponse(w))
+}
+
+func (h *Handler) getWallet(c *gin.Context) {
+	walletID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		abortWithError(c, http.StatusBadRequest, "invalid_request", "wallet id must be a UUID")
+		return
+	}
+
+	w, err := h.service.GetWallet(c.Request.Context(), callerID(c), walletID)
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, toWalletResponse(w))
 }
 
 // Amounts are validated by the service: validator tags such as gt=0 are
 // silently ignored for struct types like decimal.Decimal.
 type depositRequest struct {
-	WalletID string          `json:"wallet_id" binding:"required,uuid"`
+	WalletID uuid.UUID       `json:"wallet_id" binding:"required"`
 	Amount   decimal.Decimal `json:"amount"`
-	Currency string          `json:"currency" binding:"required,oneof=USD EUR RUB"`
+	Currency string          `json:"currency" binding:"required"`
 }
 
 func (h *Handler) deposit(c *gin.Context) {
 	var req depositRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
-	walletID, _ := uuid.Parse(req.WalletID)
-	cmd := walletservice.DepositDTO{
-		ToWalletID: walletID,
-		Amount:     req.Amount,
-		Currency:   money.Currency(req.Currency),
-	}
-
-	txID, err := h.service.Deposit(c.Request.Context(), cmd)
+	txID, err := h.service.Deposit(c.Request.Context(), walletservice.DepositDTO{
+		InitiatorID: callerID(c),
+		ToWalletID:  req.WalletID,
+		Amount:      req.Amount,
+		Currency:    money.Currency(req.Currency),
+	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"transaction_id": txID})
+	c.JSON(http.StatusOK, transactionResponse{TransactionID: txID})
 }
 
 type transferRequest struct {
-	FromWalletID string          `json:"from_wallet_id" binding:"required,uuid"`
-	ToWalletID   string          `json:"to_wallet_id" binding:"required,uuid"`
+	FromWalletID uuid.UUID       `json:"from_wallet_id" binding:"required"`
+	ToWalletID   uuid.UUID       `json:"to_wallet_id" binding:"required"`
 	Amount       decimal.Decimal `json:"amount"`
-	Currency     string          `json:"currency" binding:"required,oneof=USD EUR RUB"`
+	Currency     string          `json:"currency" binding:"required"`
 }
 
 func (h *Handler) transfer(c *gin.Context) {
 	var req transferRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if !bindJSON(c, &req) {
 		return
 	}
 
-	fromID, _ := uuid.Parse(req.FromWalletID)
-	toID, _ := uuid.Parse(req.ToWalletID)
-
-	cmd := walletservice.TransferDTO{
-		FromWalletID: fromID,
-		ToWalletID:   toID,
+	txID, err := h.service.Transfer(c.Request.Context(), walletservice.TransferDTO{
+		InitiatorID:  callerID(c),
+		FromWalletID: req.FromWalletID,
+		ToWalletID:   req.ToWalletID,
 		Amount:       req.Amount,
 		Currency:     money.Currency(req.Currency),
-	}
-
-	txID, err := h.service.Transfer(c.Request.Context(), cmd)
+	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"transaction_id": txID})
+	c.JSON(http.StatusOK, transactionResponse{TransactionID: txID})
+}
+
+func bindJSON(c *gin.Context, dst any) bool {
+	if err := c.ShouldBindJSON(dst); err != nil {
+		abortWithError(c, http.StatusBadRequest, "invalid_request", err.Error())
+		return false
+	}
+	return true
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func abortWithError(c *gin.Context, status int, code, message string) {
+	c.AbortWithStatusJSON(status, gin.H{"error": apiError{Code: code, Message: message}})
 }
 
 // writeError maps domain errors to HTTP statuses. Unexpected errors are logged
 // by the middleware and never returned to the client verbatim.
 func writeError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, money.ErrInvalidAmount),
-		errors.Is(err, money.ErrUnsupportedCurrency),
-		errors.Is(err, walletservice.ErrSameAccount):
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, money.ErrInvalidAmount):
+		abortWithError(c, http.StatusBadRequest, "invalid_amount", err.Error())
+	case errors.Is(err, money.ErrUnsupportedCurrency):
+		abortWithError(c, http.StatusBadRequest, "unsupported_currency", err.Error())
+	case errors.Is(err, walletservice.ErrSameAccount):
+		abortWithError(c, http.StatusBadRequest, "same_wallet", err.Error())
+	case errors.Is(err, walletservice.ErrForbidden):
+		abortWithError(c, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, walletservice.ErrWalletNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"error": "wallet not found"})
+		abortWithError(c, http.StatusNotFound, "wallet_not_found", err.Error())
 	case errors.Is(err, wallet.ErrInsufficientFunds):
-		c.JSON(http.StatusPaymentRequired, gin.H{"error": err.Error()})
+		abortWithError(c, http.StatusUnprocessableEntity, "insufficient_funds", err.Error())
 	case errors.Is(err, money.ErrCurrencyMismatch):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error()})
+		abortWithError(c, http.StatusUnprocessableEntity, "currency_mismatch", err.Error())
 	default:
 		_ = c.Error(err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		abortWithError(c, http.StatusInternalServerError, "internal_error", "internal error")
 	}
 }

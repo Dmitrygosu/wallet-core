@@ -20,8 +20,9 @@ import (
 	"github.com/Dmitrygosu/wallet-core/internal/model/wallet"
 )
 
-// These tests need a real Postgres: TEST_DATABASE_URL must point to a database
-// that may be truncated freely. They are skipped when the variable is unset.
+// These tests need a real Postgres (TEST_DATABASE_URL) and are skipped without it.
+// Every test works with freshly created wallets and only asserts on its own rows,
+// so packages can run their integration tests against one database in parallel.
 func newTestService(t *testing.T) (*walletservice.Service, *pgxpool.Pool) {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -38,21 +39,22 @@ func newTestService(t *testing.T) (*walletservice.Service, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 
 	require.NoError(t, bootstrap.Migrate(ctx, pool))
-	_, err = pool.Exec(ctx, `TRUNCATE transactions, wallets`)
-	require.NoError(t, err)
 
 	return walletservice.New(pool), pool
 }
 
 func dec(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
+// openWallet creates a wallet for a new owner and tops it up to balance.
 func openWallet(t *testing.T, svc *walletservice.Service, currency money.Currency, balance string) *wallet.Wallet {
 	t.Helper()
 	ctx := context.Background()
 	w, err := svc.CreateWallet(ctx, walletservice.CreateWalletDTO{OwnerID: uuid.New(), Currency: currency})
 	require.NoError(t, err)
 	if b := dec(balance); b.IsPositive() {
-		_, err = svc.Deposit(ctx, walletservice.DepositDTO{ToWalletID: w.ID, Amount: b, Currency: currency})
+		_, err = svc.Deposit(ctx, walletservice.DepositDTO{
+			InitiatorID: w.OwnerID, ToWalletID: w.ID, Amount: b, Currency: currency,
+		})
 		require.NoError(t, err)
 	}
 	return w
@@ -65,16 +67,24 @@ func balanceOf(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) decimal.Decimal {
 	return amount
 }
 
-func countTransactions(t *testing.T, pool *pgxpool.Pool) int {
+// countTransactions counts the transactions that touch any of the given wallets.
+func countTransactions(t *testing.T, pool *pgxpool.Pool, wallets ...*wallet.Wallet) int {
 	t.Helper()
+	ids := make([]uuid.UUID, 0, len(wallets))
+	for _, w := range wallets {
+		ids = append(ids, w.ID)
+	}
 	var n int
-	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM transactions`).Scan(&n))
+	err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM transactions WHERE from_wallet_id = ANY($1) OR to_wallet_id = ANY($1)`, ids).Scan(&n)
+	require.NoError(t, err)
 	return n
 }
 
-func transfer(svc *walletservice.Service, from, to uuid.UUID, amount string) error {
+// transfer sends money from a wallet on behalf of its owner.
+func transfer(svc *walletservice.Service, from *wallet.Wallet, to uuid.UUID, amount string) error {
 	_, err := svc.Transfer(context.Background(), walletservice.TransferDTO{
-		FromWalletID: from, ToWalletID: to, Amount: dec(amount), Currency: money.USD,
+		InitiatorID: from.OwnerID, FromWalletID: from.ID, ToWalletID: to, Amount: dec(amount), Currency: money.USD,
 	})
 	return err
 }
@@ -84,11 +94,11 @@ func TestTransfer_MovesMoney(t *testing.T) {
 	a := openWallet(t, svc, money.USD, "100")
 	b := openWallet(t, svc, money.USD, "0")
 
-	require.NoError(t, transfer(svc, a.ID, b.ID, "30.25"))
+	require.NoError(t, transfer(svc, a, b.ID, "30.25"))
 
 	assert.True(t, balanceOf(t, pool, a.ID).Equal(dec("69.75")))
 	assert.True(t, balanceOf(t, pool, b.ID).Equal(dec("30.25")))
-	assert.Equal(t, 2, countTransactions(t, pool), "deposit + transfer")
+	assert.Equal(t, 2, countTransactions(t, pool, a, b), "deposit + transfer")
 }
 
 func TestTransfer_FailuresLeaveNoTrace(t *testing.T) {
@@ -111,13 +121,39 @@ func TestTransfer_FailuresLeaveNoTrace(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.ErrorIs(t, transfer(svc, a.ID, tc.to, tc.amount), tc.wantErr)
+			require.ErrorIs(t, transfer(svc, a, tc.to, tc.amount), tc.wantErr)
 
 			assert.True(t, balanceOf(t, pool, a.ID).Equal(dec("10")), "sender balance must not change")
 			assert.True(t, balanceOf(t, pool, b.ID).IsZero(), "recipient balance must not change")
-			assert.Equal(t, 1, countTransactions(t, pool), "only the initial deposit is recorded")
+			assert.Equal(t, 1, countTransactions(t, pool, a, b, eur), "only the initial deposit is recorded")
 		})
 	}
+}
+
+func TestOwnershipIsEnforced(t *testing.T) {
+	svc, pool := newTestService(t)
+	victim := openWallet(t, svc, money.USD, "100")
+	attacker := openWallet(t, svc, money.USD, "0")
+	ctx := context.Background()
+
+	_, err := svc.Transfer(ctx, walletservice.TransferDTO{
+		InitiatorID: attacker.OwnerID, FromWalletID: victim.ID, ToWalletID: attacker.ID,
+		Amount: dec("100"), Currency: money.USD,
+	})
+	require.ErrorIs(t, err, walletservice.ErrForbidden, "cannot spend someone else's money")
+
+	_, err = svc.Deposit(ctx, walletservice.DepositDTO{
+		InitiatorID: attacker.OwnerID, ToWalletID: victim.ID, Amount: dec("1"), Currency: money.USD,
+	})
+	require.ErrorIs(t, err, walletservice.ErrForbidden, "cannot top up someone else's wallet")
+
+	_, err = svc.GetWallet(ctx, attacker.OwnerID, victim.ID)
+	require.ErrorIs(t, err, walletservice.ErrWalletNotFound, "foreign wallets are invisible")
+
+	own, err := svc.GetWallet(ctx, victim.OwnerID, victim.ID)
+	require.NoError(t, err)
+	assert.True(t, own.Balance.Amount.Equal(dec("100")))
+	assert.True(t, balanceOf(t, pool, attacker.ID).IsZero())
 }
 
 // Opposite transfers lock the same two rows. Without a consistent lock order
@@ -132,8 +168,8 @@ func TestConcurrentOppositeTransfers_DoNotDeadlock(t *testing.T) {
 	errs := make(chan error, 2*perDirection)
 	for i := 0; i < perDirection; i++ {
 		wg.Add(2)
-		go func() { defer wg.Done(); errs <- transfer(svc, a.ID, b.ID, "1") }()
-		go func() { defer wg.Done(); errs <- transfer(svc, b.ID, a.ID, "1") }()
+		go func() { defer wg.Done(); errs <- transfer(svc, a, b.ID, "1") }()
+		go func() { defer wg.Done(); errs <- transfer(svc, b, a.ID, "1") }()
 	}
 	wg.Wait()
 	close(errs)
@@ -143,7 +179,7 @@ func TestConcurrentOppositeTransfers_DoNotDeadlock(t *testing.T) {
 	}
 	assert.True(t, balanceOf(t, pool, a.ID).Equal(dec("1000")))
 	assert.True(t, balanceOf(t, pool, b.ID).Equal(dec("1000")))
-	assert.Equal(t, 2+2*perDirection, countTransactions(t, pool))
+	assert.Equal(t, 2+2*perDirection, countTransactions(t, pool, a, b))
 }
 
 func TestConcurrentTransfers_NeverOverdraw(t *testing.T) {
@@ -159,7 +195,7 @@ func TestConcurrentTransfers_NeverOverdraw(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := transfer(svc, a.ID, b.ID, "1")
+			err := transfer(svc, a, b.ID, "1")
 			mu.Lock()
 			defer mu.Unlock()
 			switch {

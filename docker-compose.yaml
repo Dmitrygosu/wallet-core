@@ -10,6 +10,8 @@ services:
       - DB_URL=postgres://wallet_user:wallet_password@postgres:5432/wallet_db?sslmode=disable
       - APP_NAME=wallet-core
       - LOGGER_LEVEL=debug
+      # Local development only; in any shared environment the secret comes from a secret store.
+      - JWT_SECRET=local-dev-only-secret-change-me-0123456789
     depends_on:
       postgres:
         condition: service_healthy

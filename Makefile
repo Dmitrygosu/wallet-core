@@ -29,3 +29,7 @@ docker-down:
 lint:
 	@echo "Running linter..."
 	golangci-lint run
+
+# Prints a bearer token for local requests, e.g. `make token OWNER=<uuid>`.
+token:
+	@JWT_SECRET=$${JWT_SECRET:-local-dev-only-secret-change-me-0123456789} go run ./cmd/devtoken -owner "$(OWNER)"
