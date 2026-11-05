@@ -4,10 +4,11 @@ import (
 	"context"
 	"log"
 
+	"go.uber.org/zap"
+
 	"github.com/Dmitrygosu/wallet-core/internal/app"
 	"github.com/Dmitrygosu/wallet-core/internal/config"
 	"github.com/Dmitrygosu/wallet-core/pkg/logger"
-	"go.uber.org/zap"
 )
 
 func main() {

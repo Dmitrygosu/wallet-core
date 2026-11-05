@@ -3,8 +3,9 @@ package bootstrap
 import (
 	"context"
 
-	"github.com/Dmitrygosu/wallet-core/internal/config"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dmitrygosu/wallet-core/internal/config"
 )
 
 func InitDB(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {

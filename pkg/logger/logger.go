@@ -15,7 +15,7 @@ func New(level string) *zap.Logger {
 
 	config := zap.NewProductionEncoderConfig()
 	config.EncodeTime = zapcore.ISO8601TimeEncoder
-	
+
 	core := zapcore.NewCore(
 		zapcore.NewJSONEncoder(config),
 		zapcore.AddSync(os.Stdout),

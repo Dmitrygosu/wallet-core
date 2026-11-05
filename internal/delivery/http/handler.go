@@ -60,7 +60,7 @@ func toWalletResponse(w *wallet.Wallet) walletResponse {
 	return walletResponse{
 		ID:      w.ID,
 		OwnerID: w.OwnerID,
-		// Money is serialised as a string so that clients never round it through a float.
+		// Money is serialized as a string so that clients never round it through a float.
 		Balance:   w.Balance.Amount.StringFixed(money.MinorUnits),
 		Currency:  string(w.Balance.Currency),
 		Version:   w.Version,

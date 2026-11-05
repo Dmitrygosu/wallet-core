@@ -32,7 +32,7 @@ func New(cfg *config.Config, logger *zap.Logger) *App {
 	return &App{cfg: cfg, logger: logger}
 }
 
-// Run serves HTTP until ctx is cancelled or SIGINT/SIGTERM arrives, then
+// Run serves HTTP until ctx is canceled or SIGINT/SIGTERM arrives, then
 // stops accepting connections and lets in-flight requests finish.
 func (a *App) Run(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
