@@ -1,7 +1,7 @@
 # Wallet Core
 
 [![CI](https://github.com/Dmitrygosu/wallet-core/actions/workflows/ci.yaml/badge.svg)](https://github.com/Dmitrygosu/wallet-core/actions/workflows/ci.yaml)
-![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go)
+![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Микросервис кошельков: хранит балансы, пополняет их и переводит деньги между кошельками
