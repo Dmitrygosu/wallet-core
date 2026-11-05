@@ -34,6 +34,9 @@ type CreateWalletDTO struct {
 }
 
 func (s *Service) CreateWallet(ctx context.Context, cmd CreateWalletDTO) (*wallet.Wallet, error) {
+	if !cmd.Currency.IsSupported() {
+		return nil, money.ErrUnsupportedCurrency
+	}
 	w := wallet.New(cmd.OwnerID, cmd.Currency)
 	repo := walletrepository.New(s.pool)
 	if err := repo.Create(ctx, w); err != nil {
@@ -53,6 +56,10 @@ func (s *Service) Transfer(ctx context.Context, cmd TransferDTO) (uuid.UUID, err
 	if cmd.FromWalletID == cmd.ToWalletID {
 		return uuid.Nil, ErrSameAccount
 	}
+	transferAmount, err := money.NewPositive(cmd.Amount, cmd.Currency)
+	if err != nil {
+		return uuid.Nil, err
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -62,8 +69,6 @@ func (s *Service) Transfer(ctx context.Context, cmd TransferDTO) (uuid.UUID, err
 
 	wRepo := walletrepository.New(tx)
 	tRepo := transactionrepository.New(tx)
-
-	transferAmount := money.New(cmd.Amount, cmd.Currency)
 
 	from, err := wRepo.Get(ctx, cmd.FromWalletID)
 	if err != nil {
@@ -115,6 +120,11 @@ type DepositDTO struct {
 }
 
 func (s *Service) Deposit(ctx context.Context, cmd DepositDTO) (uuid.UUID, error) {
+	amount, err := money.NewPositive(cmd.Amount, cmd.Currency)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -123,8 +133,6 @@ func (s *Service) Deposit(ctx context.Context, cmd DepositDTO) (uuid.UUID, error
 
 	wRepo := walletrepository.New(tx)
 	tRepo := transactionrepository.New(tx)
-	
-	amount := money.New(cmd.Amount, cmd.Currency)
 
 	w, err := wRepo.Get(ctx, cmd.ToWalletID)
 	if err != nil {
