@@ -40,6 +40,10 @@ func (a *App) Run(ctx context.Context) error {
 	a.pgPool = pool
 	defer pool.Close()
 
+	if err := bootstrap.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("app: %w", err)
+	}
+
 	service := walletservice.New(pool)
 	handler := delivery.NewHandler(service)
 

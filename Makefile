@@ -26,10 +26,6 @@ docker-down:
 	@echo "Stopping services..."
 	docker-compose down
 
-migrate-up:
-	@echo "Applying migrations..."
-	@echo "Migrations applied via initdb"
-
 lint:
 	@echo "Running linter..."
 	golangci-lint run

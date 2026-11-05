@@ -1,3 +1,4 @@
+-- +goose Up
 CREATE TABLE IF NOT EXISTS wallets (
     id UUID PRIMARY KEY,
     owner_id UUID NOT NULL,
@@ -18,6 +19,10 @@ CREATE TABLE IF NOT EXISTS transactions (
     created_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX idx_wallets_owner ON wallets(owner_id);
-CREATE INDEX idx_transactions_from ON transactions(from_wallet_id);
-CREATE INDEX idx_transactions_to ON transactions(to_wallet_id);
+CREATE INDEX IF NOT EXISTS idx_wallets_owner ON wallets(owner_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_from ON transactions(from_wallet_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_to ON transactions(to_wallet_id);
+
+-- +goose Down
+DROP TABLE IF EXISTS transactions;
+DROP TABLE IF EXISTS wallets;
