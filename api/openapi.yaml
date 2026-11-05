@@ -1,0 +1,289 @@
+openapi: 3.0.3
+info:
+  title: Wallet Core API
+  version: 1.0.0
+  description: >
+    Wallets, top-ups and transfers. Every /api/v1 route requires a bearer JWT whose
+    `sub` claim is the owner id. Money amounts are decimal strings.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+
+paths:
+  /api/v1/wallets:
+    post:
+      operationId: createWallet
+      summary: Create a wallet for the caller
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWalletRequest'
+      responses:
+        '201':
+          description: Wallet created
+          headers:
+            Location:
+              description: URL of the new wallet
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/wallets/{id}:
+    get:
+      operationId: getWallet
+      summary: Get a wallet of the caller
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/wallets/deposit:
+    post:
+      operationId: deposit
+      summary: Top up a wallet of the caller
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/TransactionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/transfers:
+    post:
+      operationId: transfer
+      summary: Transfer money from a wallet of the caller to any wallet
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/TransactionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /healthz:
+    get:
+      operationId: liveness
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: The process is running
+
+  /readyz:
+    get:
+      operationId: readiness
+      summary: Readiness probe (checks the database)
+      security: []
+      responses:
+        '200':
+          description: Ready to serve traffic
+        '503':
+          description: The database is unreachable
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >
+        Makes the request safe to retry. Unique per caller; a retry returns the original
+        result, reusing the key for a different request returns 422.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[!-~]+$'
+
+  schemas:
+    Currency:
+      type: string
+      enum: [USD, EUR, RUB]
+    Amount:
+      type: string
+      description: Positive amount with at most two decimal places.
+      pattern: '^[0-9]+(\.[0-9]{1,2})?$'
+      example: '100.50'
+    CreateWalletRequest:
+      type: object
+      required: [currency]
+      properties:
+        currency:
+          $ref: '#/components/schemas/Currency'
+    DepositRequest:
+      type: object
+      required: [wallet_id, amount, currency]
+      properties:
+        wallet_id:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    TransferRequest:
+      type: object
+      required: [from_wallet_id, to_wallet_id, amount, currency]
+      properties:
+        from_wallet_id:
+          type: string
+          format: uuid
+        to_wallet_id:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    Wallet:
+      type: object
+      required: [id, owner_id, balance, currency, version, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        balance:
+          type: string
+          example: '0.00'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: insufficient_funds
+            message:
+              type: string
+
+  responses:
+    TransactionResult:
+      description: The operation was applied, or the original result of a retried request
+      headers:
+        Idempotent-Replayed:
+          description: '"true" when the result of an earlier request with the same key is returned'
+          schema:
+            type: string
+            enum: ['true']
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [transaction_id]
+            properties:
+              transaction_id:
+                type: string
+                format: uuid
+    BadRequest:
+      description: >
+        invalid_request, invalid_amount, unsupported_currency, same_wallet or invalid_idempotency_key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid or expired bearer token
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The wallet belongs to another owner
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The wallet does not exist or is not visible to the caller
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnprocessableEntity:
+      description: insufficient_funds, currency_mismatch or idempotency_key_reused
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
