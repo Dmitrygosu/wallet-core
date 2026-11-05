@@ -17,7 +17,7 @@ func main() {
 	}
 
 	l := logger.New(cfg.Logger.Level)
-	defer l.Sync()
+	defer func() { _ = l.Sync() }()
 
 	a := app.New(cfg, l)
 
