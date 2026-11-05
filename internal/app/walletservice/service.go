@@ -70,19 +70,13 @@ func (s *Service) Transfer(ctx context.Context, cmd TransferDTO) (uuid.UUID, err
 	wRepo := walletrepository.New(tx)
 	tRepo := transactionrepository.New(tx)
 
-	from, err := wRepo.Get(ctx, cmd.FromWalletID)
+	// Both rows stay locked until commit; the repository locks them in id order.
+	locked, err := wRepo.LockForUpdate(ctx, cmd.FromWalletID, cmd.ToWalletID)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if from == nil {
-		return uuid.Nil, ErrWalletNotFound
-	}
-
-	to, err := wRepo.Get(ctx, cmd.ToWalletID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if to == nil {
+	from, to := locked[cmd.FromWalletID], locked[cmd.ToWalletID]
+	if from == nil || to == nil {
 		return uuid.Nil, ErrWalletNotFound
 	}
 
@@ -95,13 +89,13 @@ func (s *Service) Transfer(ctx context.Context, cmd TransferDTO) (uuid.UUID, err
 
 	transactionRecord := transaction.NewTransfer(from.ID, to.ID, transferAmount)
 
-	if err := wRepo.Update(ctx, from); err != nil {
+	if err := wRepo.UpdateBalance(ctx, from); err != nil {
 		return uuid.Nil, err
 	}
-	if err := wRepo.Update(ctx, to); err != nil {
+	if err := wRepo.UpdateBalance(ctx, to); err != nil {
 		return uuid.Nil, err
 	}
-	
+
 	if err := tRepo.Create(ctx, transactionRecord); err != nil {
 		return uuid.Nil, err
 	}
@@ -134,10 +128,11 @@ func (s *Service) Deposit(ctx context.Context, cmd DepositDTO) (uuid.UUID, error
 	wRepo := walletrepository.New(tx)
 	tRepo := transactionrepository.New(tx)
 
-	w, err := wRepo.Get(ctx, cmd.ToWalletID)
+	locked, err := wRepo.LockForUpdate(ctx, cmd.ToWalletID)
 	if err != nil {
 		return uuid.Nil, err
 	}
+	w := locked[cmd.ToWalletID]
 	if w == nil {
 		return uuid.Nil, ErrWalletNotFound
 	}
@@ -148,7 +143,7 @@ func (s *Service) Deposit(ctx context.Context, cmd DepositDTO) (uuid.UUID, error
 
 	record := transaction.NewDeposit(w.ID, amount)
 
-	if err := wRepo.Update(ctx, w); err != nil {
+	if err := wRepo.UpdateBalance(ctx, w); err != nil {
 		return uuid.Nil, err
 	}
 	if err := tRepo.Create(ctx, record); err != nil {
